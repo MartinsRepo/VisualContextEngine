@@ -133,6 +133,11 @@ def test_vision_lifecycle_requires_camera_and_exposes_structured_results() -> No
         assert init_latest["available"] is False
         assert init_latest["service_state"] == "stopped"
 
+        init_features = client.get("/features/latest").json()
+        assert init_features["available"] is False
+        assert init_features["schema_version"] == "1.0"
+        assert init_features["service_state"] == "stopped"
+
         # Starting vision before camera fails with 409 Conflict
         conflict_resp = client.post("/vision/start")
         assert conflict_resp.status_code == 409
@@ -176,13 +181,30 @@ def test_vision_lifecycle_requires_camera_and_exposes_structured_results() -> No
         assert diag["landmarks"] is not None
         assert len(diag["landmarks"]) == 478
 
-        # Stopping vision keeps camera running (PAUSED)
+        # M4 normalized features endpoint returns compact features with zero raw landmarks/images
+        feat_resp = client.get("/features/latest")
+        assert feat_resp.status_code == 200
+        feat = feat_resp.json()
+        assert feat["available"] is True
+        assert feat["schema_version"] == "1.0"
+        assert feat["face_present"] is True
+        assert feat["head_pose"]["is_frontal"] is True
+        assert feat["eyes"]["gaze_estimate"]["is_approximate"] is True
+        assert feat["mouth"]["mouth_open_indicator"] is False
+        assert feat["selected_blendshapes"]["eyeBlinkLeft"] == 0.11
+        assert feat["quality"]["landmark_count"] == 478
+        assert "landmarks" not in feat
+        assert "frame" not in feat
+        assert "image" not in feat
+
+        # Stopping vision keeps camera running (PAUSED) and clears stale features
         stop_vis = client.post("/vision/stop")
         assert stop_vis.status_code == 200
         assert stop_vis.json()["service_state"] == "paused"
         assert stop_vis.json()["state"] == "stopped"
         assert vis_backend.handles[0].close_calls == 1
         assert client.get("/camera/status").json()["running"] is True
+        assert client.get("/features/latest").json()["available"] is False
 
         # Restart vision, then stop camera -> both vision and camera stop cleanly
         assert client.post("/vision/start").status_code == 200

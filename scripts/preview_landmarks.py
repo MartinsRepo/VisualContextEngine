@@ -33,6 +33,7 @@ from visual_context_engine.camera import (
     CameraStatus,
     FrameSampler,
 )
+from visual_context_engine.features import FaceFeatureExtractor, FaceFeatureSnapshot
 from visual_context_engine.vision import (
     FaceLandmarkerConfig,
     FaceLandmarkerOutput,
@@ -108,12 +109,13 @@ def _draw_hud(
     cam_status: CameraStatus,
     vis_status: VisionStatus,
     result: FaceLandmarkerOutput | None,
+    features: FaceFeatureSnapshot | None,
     options: OverlayOptions,
 ) -> None:
     height, width = canvas.shape[:2]
 
     # Top-left status bar
-    panel_w = min(340, width - 16)
+    panel_w = min(370, width - 16)
     top_blendshapes: list[tuple[str, float]] = []
     if options.show_blendshapes and result is not None and result.blendshapes:
         top_blendshapes = sorted(
@@ -122,7 +124,9 @@ def _draw_hud(
             reverse=True,
         )[:5]
 
-    panel_h = 92 + (14 + len(top_blendshapes) * 18 if top_blendshapes else 0)
+    has_feature_lines = bool(features is not None and features.face_present)
+    base_h = 152 if has_feature_lines else 92
+    panel_h = base_h + (14 + len(top_blendshapes) * 18 if top_blendshapes else 0)
     panel_h = min(panel_h, height - 40)
 
     overlay = canvas.copy()
@@ -166,8 +170,59 @@ def _draw_hud(
         cv2.LINE_AA,
     )
 
+    next_y = 102
+    if has_feature_lines and features is not None:
+        if features.head_pose is not None:
+            hp = features.head_pose
+            pose_text = (
+                f"Pose Y:{hp.yaw_deg:+5.1f} P:{hp.pitch_deg:+5.1f} "
+                f"R:{hp.roll_deg:+5.1f} ({hp.orientation_label})"
+            )
+            cv2.putText(
+                canvas,
+                pose_text,
+                (18, next_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                COLOR_OVAL,
+                1,
+                cv2.LINE_AA,
+            )
+            next_y += 20
+        if features.eyes is not None:
+            gaze = features.eyes.gaze_estimate
+            ear_txt = f"{features.eyes.mean_ear:.2f}" if features.eyes.mean_ear is not None else "-"
+            eye_text = (
+                f"Eyes EAR:{ear_txt} closed:{features.eyes.eyes_closed_indicator} "
+                f"| Gaze:{gaze.direction_label}"
+            )
+            cv2.putText(
+                canvas,
+                eye_text,
+                (18, next_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                COLOR_EYE,
+                1,
+                cv2.LINE_AA,
+            )
+            next_y += 20
+        if features.mouth is not None:
+            mar_txt = f"{features.mouth.mar:.2f}" if features.mouth.mar is not None else "-"
+            cv2.putText(
+                canvas,
+                f"Mouth MAR:{mar_txt} open:{features.mouth.mouth_open_indicator}",
+                (18, next_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                COLOR_LIPS,
+                1,
+                cv2.LINE_AA,
+            )
+            next_y += 20
+
     if top_blendshapes:
-        y = 102
+        y = next_y + 4
         bar_x = 185
         bar_max_w = max(40, panel_w - bar_x - 16)
         for name, score in top_blendshapes:
@@ -213,6 +268,7 @@ def draw_landmarks_overlay(
     cam_status: CameraStatus,
     vis_status: VisionStatus,
     options: OverlayOptions,
+    features: FaceFeatureSnapshot | None = None,
 ) -> np.ndarray:
     """Render facial landmark contours, points, and HUD onto a copy of frame_bgr."""
     canvas = cv2.flip(frame_bgr, 1) if options.mirror else frame_bgr.copy()
@@ -272,7 +328,7 @@ def draw_landmarks_overlay(
             for px, py in pixels:
                 cv2.circle(canvas, (px, py), 1, COLOR_POINT, -1, cv2.LINE_AA)
 
-    _draw_hud(canvas, cam_status, vis_status, result, options)
+    _draw_hud(canvas, cam_status, vis_status, result, features, options)
     return canvas
 
 
@@ -339,6 +395,7 @@ def main() -> int:
         cam.stop()
         return 1
 
+    extractor = FaceFeatureExtractor()
     cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
 
     try:
@@ -349,12 +406,14 @@ def main() -> int:
                 key = cv2.waitKey(1) & 0xFF
             else:
                 result = worker.get_latest_result()
+                features = extractor.extract(result) if result is not None else None
                 rendered = draw_landmarks_overlay(
                     frame_bgr=captured.frame,
                     result=result,
                     cam_status=cam.status(),
                     vis_status=worker.status(),
                     options=options,
+                    features=features,
                 )
                 cv2.imshow(WINDOW_TITLE, rendered)
                 key = cv2.waitKey(15) & 0xFF

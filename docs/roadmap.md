@@ -33,11 +33,11 @@ The roadmap is milestone-based. A milestone is complete only when its acceptance
 - **Exit:** stable inference at configured sampling rate on target hardware.
 
 ## M4 — Feature extraction
-- [ ] Define normalized feature schema and coordinate conventions.
-- [ ] Implement approximate head orientation.
-- [ ] Implement eye and mouth geometric indicators.
-- [ ] Implement gaze-direction estimate with explicit limitations.
-- [ ] Select and document useful blendshape scores.
+- [x] Define normalized feature schema and coordinate conventions.
+- [x] Implement approximate head orientation.
+- [x] Implement eye and mouth geometric indicators.
+- [x] Implement gaze-direction estimate with explicit limitations.
+- [x] Select and document useful blendshape scores.
 - **Exit:** deterministic unit tests with known synthetic landmark inputs.
 
 ## M5 — Temporal analysis

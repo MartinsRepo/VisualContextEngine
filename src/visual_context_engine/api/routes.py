@@ -1,4 +1,4 @@
-"""FastAPI route definitions for camera capture and vision inference control."""
+"""FastAPI route definitions for camera capture, vision inference, and extracted features."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from visual_context_engine.api.schemas import (
     CameraStartRequest,
     CameraStatusResponse,
+    FeaturesLatestResponse,
     VisionLatestResponse,
     VisionStartRequest,
     VisionStatusResponse,
@@ -23,6 +24,7 @@ from visual_context_engine.vision.face_landmarker import (
 
 router = APIRouter(prefix="/camera", tags=["camera"])
 vision_router = APIRouter(prefix="/vision", tags=["vision"])
+features_router = APIRouter(prefix="/features", tags=["features"])
 
 
 def get_session_manager(request: Request) -> SessionManager:
@@ -167,4 +169,16 @@ def stop_vision(
     return VisionStatusResponse.from_vision_status(
         vis_status,
         service_state=manager.get_service_state(),
+    )
+
+
+@features_router.get("/latest", response_model=FeaturesLatestResponse)
+def get_latest_features(
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> FeaturesLatestResponse:
+    """Return the latest normalized facial feature snapshot (no raw images or landmarks)."""
+    return FeaturesLatestResponse.from_snapshot(
+        manager.get_latest_features(),
+        service_state=manager.get_service_state(),
+        vision_status=manager.get_vision_status(),
     )

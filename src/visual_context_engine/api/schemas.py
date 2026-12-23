@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from visual_context_engine.camera.capture import CameraState, CameraStatus
+from visual_context_engine.features.face_features import (
+    FEATURE_SCHEMA_VERSION,
+    FaceFeatureSnapshot,
+)
 from visual_context_engine.session.manager import SessionState
 from visual_context_engine.vision.face_landmarker import (
     FaceLandmarkerOutput,
@@ -231,5 +237,173 @@ class VisionLatestResponse(BaseModel):
             blendshapes=dict(output.blendshapes),
             transformation_matrix=matrix_payload,
             landmarks=landmarks_payload,
+            error=vision_status.error,
+        )
+
+
+class HeadPoseSchema(BaseModel):
+    """Approximate head orientation in degrees (positive yaw=subject left, positive pitch=up)."""
+
+    yaw_deg: float
+    pitch_deg: float
+    roll_deg: float
+    source: Literal["transformation_matrix", "landmarks_fallback"]
+    orientation_label: str
+    is_frontal: bool
+
+
+class GazeEstimateSchema(BaseModel):
+    """Approximate gaze direction estimate in [-1, 1] (not a calibrated eye tracker)."""
+
+    horizontal: float
+    vertical: float
+    direction_label: Literal["center", "left", "right", "up", "down", "unavailable"]
+    method: Literal["iris_and_blendshapes", "iris_only", "blendshapes_only", "unavailable"]
+    is_approximate: bool = True
+
+
+class EyeFeaturesSchema(BaseModel):
+    """Geometric eye aperture indicators (EAR, normalized 0..1), blink scores, and gaze estimate."""
+
+    left_ear: float | None
+    right_ear: float | None
+    mean_ear: float | None
+    left_aperture: float | None
+    right_aperture: float | None
+    mean_aperture: float | None
+    left_blink_score: float | None
+    right_blink_score: float | None
+    eyes_closed_indicator: bool
+    gaze_estimate: GazeEstimateSchema
+
+
+class MouthFeaturesSchema(BaseModel):
+    """Geometric mouth aperture (MAR, normalized 0..1) and lip-movement model scores."""
+
+    mar: float | None
+    mouth_aperture: float | None
+    mouth_width_ratio: float | None
+    jaw_open_score: float | None
+    lip_corner_pull_score: float | None
+    lip_pucker_score: float | None
+    mouth_open_indicator: bool
+
+
+class FeatureQualitySchema(BaseModel):
+    """Signal quality metadata for the extracted features."""
+
+    landmark_count: int
+    has_iris_landmarks: bool
+    has_transformation_matrix: bool
+    has_blendshapes: bool
+    face_scale: float | None
+    quality_score: float
+
+
+class FeaturesLatestResponse(BaseModel):
+    """Versioned, normalized facial feature snapshot (no raw images or raw landmarks)."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    available: bool
+    service_state: SessionState
+    vision_state: VisionState
+    frame_sequence: int | None = None
+    captured_at: str | None = None
+    face_present: bool | None = None
+    face_count: int = 0
+    head_pose: HeadPoseSchema | None = None
+    eyes: EyeFeaturesSchema | None = None
+    mouth: MouthFeaturesSchema | None = None
+    selected_blendshapes: dict[str, float] = Field(default_factory=dict)
+    quality: FeatureQualitySchema | None = None
+    error: str | None = None
+
+    @classmethod
+    def from_snapshot(
+        cls,
+        snapshot: FaceFeatureSnapshot | None,
+        *,
+        service_state: SessionState,
+        vision_status: VisionStatus,
+    ) -> FeaturesLatestResponse:
+        if snapshot is None:
+            return cls(
+                schema_version=FEATURE_SCHEMA_VERSION,
+                available=False,
+                service_state=service_state,
+                vision_state=vision_status.state,
+                error=vision_status.error,
+            )
+
+        head_pose = (
+            HeadPoseSchema(
+                yaw_deg=snapshot.head_pose.yaw_deg,
+                pitch_deg=snapshot.head_pose.pitch_deg,
+                roll_deg=snapshot.head_pose.roll_deg,
+                source=snapshot.head_pose.source,
+                orientation_label=snapshot.head_pose.orientation_label,
+                is_frontal=snapshot.head_pose.is_frontal,
+            )
+            if snapshot.head_pose is not None
+            else None
+        )
+        eyes = (
+            EyeFeaturesSchema(
+                left_ear=snapshot.eyes.left_ear,
+                right_ear=snapshot.eyes.right_ear,
+                mean_ear=snapshot.eyes.mean_ear,
+                left_aperture=snapshot.eyes.left_aperture,
+                right_aperture=snapshot.eyes.right_aperture,
+                mean_aperture=snapshot.eyes.mean_aperture,
+                left_blink_score=snapshot.eyes.left_blink_score,
+                right_blink_score=snapshot.eyes.right_blink_score,
+                eyes_closed_indicator=snapshot.eyes.eyes_closed_indicator,
+                gaze_estimate=GazeEstimateSchema(
+                    horizontal=snapshot.eyes.gaze_estimate.horizontal,
+                    vertical=snapshot.eyes.gaze_estimate.vertical,
+                    direction_label=snapshot.eyes.gaze_estimate.direction_label,
+                    method=snapshot.eyes.gaze_estimate.method,
+                    is_approximate=snapshot.eyes.gaze_estimate.is_approximate,
+                ),
+            )
+            if snapshot.eyes is not None
+            else None
+        )
+        mouth = (
+            MouthFeaturesSchema(
+                mar=snapshot.mouth.mar,
+                mouth_aperture=snapshot.mouth.mouth_aperture,
+                mouth_width_ratio=snapshot.mouth.mouth_width_ratio,
+                jaw_open_score=snapshot.mouth.jaw_open_score,
+                lip_corner_pull_score=snapshot.mouth.lip_corner_pull_score,
+                lip_pucker_score=snapshot.mouth.lip_pucker_score,
+                mouth_open_indicator=snapshot.mouth.mouth_open_indicator,
+            )
+            if snapshot.mouth is not None
+            else None
+        )
+        quality = FeatureQualitySchema(
+            landmark_count=snapshot.quality.landmark_count,
+            has_iris_landmarks=snapshot.quality.has_iris_landmarks,
+            has_transformation_matrix=snapshot.quality.has_transformation_matrix,
+            has_blendshapes=snapshot.quality.has_blendshapes,
+            face_scale=snapshot.quality.face_scale,
+            quality_score=snapshot.quality.quality_score,
+        )
+
+        return cls(
+            schema_version=snapshot.schema_version,
+            available=True,
+            service_state=service_state,
+            vision_state=vision_status.state,
+            frame_sequence=snapshot.frame_sequence,
+            captured_at=snapshot.captured_at.isoformat(),
+            face_present=snapshot.face_present,
+            face_count=snapshot.face_count,
+            head_pose=head_pose,
+            eyes=eyes,
+            mouth=mouth,
+            selected_blendshapes=dict(snapshot.selected_blendshapes),
+            quality=quality,
             error=vision_status.error,
         )

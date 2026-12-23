@@ -4,8 +4,9 @@ A local Python-based visual feature extraction service that processes a USB webc
 
 ## Project status
 
-**Stage:** Architecture and requirements baseline  
-**Implementation:** Not started
+**Stage:** M1–M4 implemented and verified  
+**Completed milestones:** M1 (Foundation), M2 (OpenCV V4L2 Camera Capture), M3 (MediaPipe Face Landmarker), M4 (Normalized Feature Extraction)  
+**Next milestone:** M5 (Temporal Analysis & Event Detection)
 
 The first milestone focuses on a single face using MediaPipe Face Landmarker. The service runs independently of Dify; Dify requests current state and feature summaries when needed. Video frames remain local and are not sent to the LLM.
 

@@ -10,8 +10,8 @@ import uvicorn
 from fastapi import FastAPI
 
 from visual_context_engine import __version__
+from visual_context_engine.api.routes import features_router, vision_router
 from visual_context_engine.api.routes import router as camera_router
-from visual_context_engine.api.routes import vision_router
 from visual_context_engine.api.schemas import HealthResponse
 from visual_context_engine.config import Settings, get_settings
 from visual_context_engine.logging_config import configure_logging
@@ -57,6 +57,7 @@ def create_app(
 
     application.include_router(camera_router)
     application.include_router(vision_router)
+    application.include_router(features_router)
 
     logger.info("Application configured (environment=%s)", app_settings.environment)
     return application

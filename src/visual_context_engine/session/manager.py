@@ -1,4 +1,4 @@
-"""Session manager coordinating camera capture, frame sampling, and vision inference."""
+"""Session manager coordinating camera capture, frame sampling, vision, and feature extraction."""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ from visual_context_engine.camera.capture import (
 )
 from visual_context_engine.camera.frame_sampler import FrameSampler
 from visual_context_engine.config import Settings
+from visual_context_engine.features.face_features import (
+    FaceFeatureExtractor,
+    FaceFeatureSnapshot,
+)
 from visual_context_engine.vision.face_landmarker import (
     FaceLandmarkerBackend,
     FaceLandmarkerConfig,
@@ -68,12 +72,12 @@ def build_face_landmarker_config(settings: Settings) -> FaceLandmarkerConfig:
 
 
 class SessionManager:
-    """Coordinates camera capture, frame sampling, and Face Landmarker inference.
+    """Coordinates camera capture, frame sampling, vision inference, and feature extraction.
 
     Maintains explicit STOPPED / PAUSED / ACTIVE lifecycle boundaries:
     - STOPPED: camera closed, inference disabled.
     - PAUSED: camera running, inference disabled.
-    - ACTIVE: camera running, Face Landmarker inference enabled.
+    - ACTIVE: camera running, Face Landmarker inference + feature extraction enabled.
     """
 
     def __init__(
@@ -83,11 +87,16 @@ class SessionManager:
         backend: CameraBackend | None = None,
         vision_worker: FaceLandmarkerWorker | None = None,
         vision_backend: FaceLandmarkerBackend | None = None,
+        feature_extractor: FaceFeatureExtractor | None = None,
     ) -> None:
         self._settings = settings
         self._lock = threading.Lock()
+        self._features_lock = threading.Lock()
         self._default_camera_config = build_camera_config(settings)
         self._default_vision_config = build_face_landmarker_config(settings)
+
+        self._feature_extractor = feature_extractor or FaceFeatureExtractor()
+        self._latest_features: FaceFeatureSnapshot | None = None
 
         self._camera = camera or CameraCapture(
             config=self._default_camera_config,
@@ -101,6 +110,7 @@ class SessionManager:
             frame_sampler=self._frame_sampler,
             config=self._default_vision_config,
             backend=vision_backend,
+            on_result=self._handle_vision_result,
         )
 
     @property
@@ -117,6 +127,21 @@ class SessionManager:
     def vision(self) -> FaceLandmarkerWorker:
         """Return the FaceLandmarkerWorker controller."""
         return self._vision
+
+    @property
+    def feature_extractor(self) -> FaceFeatureExtractor:
+        """Return the FaceFeatureExtractor instance."""
+        return self._feature_extractor
+
+    def _handle_vision_result(self, output: FaceLandmarkerOutput) -> None:
+        """Extract normalized features whenever a new FaceLandmarkerOutput arrives."""
+        snapshot = self._feature_extractor.extract(output)
+        with self._features_lock:
+            self._latest_features = snapshot
+
+    def _clear_latest_features(self) -> None:
+        with self._features_lock:
+            self._latest_features = None
 
     def get_service_state(self) -> SessionState:
         """Return the current aggregate STOPPED / PAUSED / ACTIVE state."""
@@ -161,6 +186,7 @@ class SessionManager:
         """Stop vision inference (if running), stop camera capture, and release hardware."""
         with self._lock:
             self._vision.stop()
+            self._clear_latest_features()
             status = self._camera.stop()
             self._frame_sampler.reset()
             return status
@@ -235,12 +261,15 @@ class SessionManager:
 
             if self._vision.status().state != VisionState.RUNNING:
                 self._frame_sampler.reset()
+                self._clear_latest_features()
             return self._vision.start(config=config_override)
 
     def stop_vision(self) -> VisionStatus:
         """Stop Face Landmarker inference while keeping camera capture running (PAUSED)."""
         with self._lock:
-            return self._vision.stop()
+            status = self._vision.stop()
+            self._clear_latest_features()
+            return status
 
     def get_vision_status(self) -> VisionStatus:
         """Return the current structured vision inference telemetry."""
@@ -249,6 +278,17 @@ class SessionManager:
     def get_latest_vision_result(self) -> FaceLandmarkerOutput | None:
         """Return the latest structured Face Landmarker output, if available."""
         return self._vision.get_latest_result()
+
+    def get_latest_features(self) -> FaceFeatureSnapshot | None:
+        """Return the latest normalized FaceFeatureSnapshot, if available."""
+        with self._features_lock:
+            cached = self._latest_features
+        if cached is not None:
+            return cached
+        raw = self._vision.get_latest_result()
+        if raw is None:
+            return None
+        return self._feature_extractor.extract(raw)
 
     def shutdown(self) -> None:
         """Cleanly release vision and camera resources on application shutdown."""
