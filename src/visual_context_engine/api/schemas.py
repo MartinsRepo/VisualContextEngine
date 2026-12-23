@@ -12,6 +12,8 @@ from visual_context_engine.features.face_features import (
     FaceFeatureSnapshot,
 )
 from visual_context_engine.session.manager import SessionState
+from visual_context_engine.temporal.analyzer import TemporalSummary
+from visual_context_engine.temporal.event_detector import TemporalEventType
 from visual_context_engine.vision.face_landmarker import (
     FaceLandmarkerOutput,
     VisionState,
@@ -405,5 +407,158 @@ class FeaturesLatestResponse(BaseModel):
             mouth=mouth,
             selected_blendshapes=dict(snapshot.selected_blendshapes),
             quality=quality,
+            error=vision_status.error,
+        )
+
+
+class TemporalEventSchema(BaseModel):
+    """Discrete transition-based temporal event."""
+
+    event_type: TemporalEventType
+    start_timestamp: str
+    end_timestamp: str
+    duration_ms: float
+    start_sequence: int
+    end_sequence: int
+    peak_value: float
+    confidence: float
+
+
+class HeadMotionSummarySchema(BaseModel):
+    """Windowed geometric head-pose summary."""
+
+    sample_count: int
+    mean_yaw_deg: float | None = None
+    mean_pitch_deg: float | None = None
+    mean_roll_deg: float | None = None
+    yaw_range_deg: float | None = None
+    pitch_range_deg: float | None = None
+    roll_range_deg: float | None = None
+    yaw_delta_deg: float | None = None
+    pitch_delta_deg: float | None = None
+    roll_delta_deg: float | None = None
+    mean_angular_speed_deg_per_sec: float | None = None
+    frontal_ratio: float | None = None
+
+
+class EyeTemporalSummarySchema(BaseModel):
+    """Windowed eye aperture, transition blink count/rate, and dominant gaze."""
+
+    sample_count: int
+    mean_aperture: float | None = None
+    eyes_closed_ratio: float | None = None
+    blink_count: int = 0
+    blink_rate_per_min: float | None = None
+    dominant_gaze_direction: str | None = None
+
+
+class MouthMovementSummarySchema(BaseModel):
+    """Windowed mouth-movement summary and transition event count."""
+
+    sample_count: int
+    mean_aperture: float | None = None
+    max_aperture: float | None = None
+    aperture_range: float | None = None
+    mean_jaw_open_score: float | None = None
+    mouth_open_ratio: float | None = None
+    mouth_open_event_count: int = 0
+
+
+class FeaturesHistoryResponse(BaseModel):
+    """Bounded time-window temporal summary and transition events (no raw images/landmarks)."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    available: bool
+    service_state: SessionState
+    vision_state: VisionState
+    window_seconds: float
+    observed_span_seconds: float
+    sample_count: int
+    face_present_samples: int
+    missing_face_samples: int
+    face_present_ratio: float
+    timestamp_gap_count: int
+    oldest_captured_at: str | None = None
+    latest_captured_at: str | None = None
+    head_motion: HeadMotionSummarySchema
+    eye_summary: EyeTemporalSummarySchema
+    mouth_movement: MouthMovementSummarySchema
+    recent_events: list[TemporalEventSchema] = Field(default_factory=list)
+    error: str | None = None
+
+    @classmethod
+    def from_summary(
+        cls,
+        summary: TemporalSummary,
+        *,
+        service_state: SessionState,
+        vision_status: VisionStatus,
+    ) -> FeaturesHistoryResponse:
+        return cls(
+            schema_version=summary.schema_version,
+            available=summary.sample_count > 0,
+            service_state=service_state,
+            vision_state=vision_status.state,
+            window_seconds=summary.window_seconds,
+            observed_span_seconds=summary.observed_span_seconds,
+            sample_count=summary.sample_count,
+            face_present_samples=summary.face_present_samples,
+            missing_face_samples=summary.missing_face_samples,
+            face_present_ratio=summary.face_present_ratio,
+            timestamp_gap_count=summary.timestamp_gap_count,
+            oldest_captured_at=(
+                summary.oldest_captured_at.isoformat()
+                if summary.oldest_captured_at is not None
+                else None
+            ),
+            latest_captured_at=(
+                summary.latest_captured_at.isoformat()
+                if summary.latest_captured_at is not None
+                else None
+            ),
+            head_motion=HeadMotionSummarySchema(
+                sample_count=summary.head_motion.sample_count,
+                mean_yaw_deg=summary.head_motion.mean_yaw_deg,
+                mean_pitch_deg=summary.head_motion.mean_pitch_deg,
+                mean_roll_deg=summary.head_motion.mean_roll_deg,
+                yaw_range_deg=summary.head_motion.yaw_range_deg,
+                pitch_range_deg=summary.head_motion.pitch_range_deg,
+                roll_range_deg=summary.head_motion.roll_range_deg,
+                yaw_delta_deg=summary.head_motion.yaw_delta_deg,
+                pitch_delta_deg=summary.head_motion.pitch_delta_deg,
+                roll_delta_deg=summary.head_motion.roll_delta_deg,
+                mean_angular_speed_deg_per_sec=summary.head_motion.mean_angular_speed_deg_per_sec,
+                frontal_ratio=summary.head_motion.frontal_ratio,
+            ),
+            eye_summary=EyeTemporalSummarySchema(
+                sample_count=summary.eye_summary.sample_count,
+                mean_aperture=summary.eye_summary.mean_aperture,
+                eyes_closed_ratio=summary.eye_summary.eyes_closed_ratio,
+                blink_count=summary.eye_summary.blink_count,
+                blink_rate_per_min=summary.eye_summary.blink_rate_per_min,
+                dominant_gaze_direction=summary.eye_summary.dominant_gaze_direction,
+            ),
+            mouth_movement=MouthMovementSummarySchema(
+                sample_count=summary.mouth_movement.sample_count,
+                mean_aperture=summary.mouth_movement.mean_aperture,
+                max_aperture=summary.mouth_movement.max_aperture,
+                aperture_range=summary.mouth_movement.aperture_range,
+                mean_jaw_open_score=summary.mouth_movement.mean_jaw_open_score,
+                mouth_open_ratio=summary.mouth_movement.mouth_open_ratio,
+                mouth_open_event_count=summary.mouth_movement.mouth_open_event_count,
+            ),
+            recent_events=[
+                TemporalEventSchema(
+                    event_type=ev.event_type,
+                    start_timestamp=ev.start_timestamp.isoformat(),
+                    end_timestamp=ev.end_timestamp.isoformat(),
+                    duration_ms=ev.duration_ms,
+                    start_sequence=ev.start_sequence,
+                    end_sequence=ev.end_sequence,
+                    peak_value=ev.peak_value,
+                    confidence=ev.confidence,
+                )
+                for ev in summary.recent_events
+            ],
             error=vision_status.error,
         )

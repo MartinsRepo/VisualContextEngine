@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     vision_poll_interval_seconds: float = Field(default=0.01, gt=0)
     vision_stop_timeout_seconds: float = Field(default=2.0, gt=0)
 
+    # Temporal analysis & event detection configuration (M5)
+    temporal_window_seconds: float = Field(default=30.0, gt=0)
+    temporal_max_samples: int = Field(default=600, gt=0)
+    temporal_max_events: int = Field(default=200, gt=0)
+    temporal_max_sample_gap_seconds: float = Field(default=1.0, gt=0)
+
     @field_validator("camera_device", mode="before")
     @classmethod
     def _normalize_camera_device(cls, value: int | str) -> int | str:

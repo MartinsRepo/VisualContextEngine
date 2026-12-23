@@ -41,11 +41,11 @@ The roadmap is milestone-based. A milestone is complete only when its acceptance
 - **Exit:** deterministic unit tests with known synthetic landmark inputs.
 
 ## M5 — Temporal analysis
-- [ ] Implement bounded time-window storage.
-- [ ] Implement transition-based blink event detection.
-- [ ] Add head-motion and mouth-movement temporal summaries.
-- [ ] Handle missing samples and timestamp gaps.
-- [ ] Reset all temporal state on session changes.
+- [x] Implement bounded time-window storage.
+- [x] Implement transition-based blink event detection.
+- [x] Add head-motion and mouth-movement temporal summaries.
+- [x] Handle missing samples and timestamp gaps.
+- [x] Reset all temporal state on session changes.
 - **Exit:** tests prove event detection is not counting every frame above a threshold.
 
 ## M6 — REST API

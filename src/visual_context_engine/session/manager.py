@@ -19,6 +19,11 @@ from visual_context_engine.features.face_features import (
     FaceFeatureExtractor,
     FaceFeatureSnapshot,
 )
+from visual_context_engine.temporal.analyzer import (
+    TemporalAnalyzer,
+    TemporalAnalyzerConfig,
+    TemporalSummary,
+)
 from visual_context_engine.vision.face_landmarker import (
     FaceLandmarkerBackend,
     FaceLandmarkerConfig,
@@ -71,6 +76,16 @@ def build_face_landmarker_config(settings: Settings) -> FaceLandmarkerConfig:
     )
 
 
+def build_temporal_config(settings: Settings) -> TemporalAnalyzerConfig:
+    """Build a TemporalAnalyzerConfig from application settings."""
+    return TemporalAnalyzerConfig(
+        window_seconds=settings.temporal_window_seconds,
+        max_samples=settings.temporal_max_samples,
+        max_events=settings.temporal_max_events,
+        max_sample_gap_seconds=settings.temporal_max_sample_gap_seconds,
+    )
+
+
 class SessionManager:
     """Coordinates camera capture, frame sampling, vision inference, and feature extraction.
 
@@ -88,6 +103,7 @@ class SessionManager:
         vision_worker: FaceLandmarkerWorker | None = None,
         vision_backend: FaceLandmarkerBackend | None = None,
         feature_extractor: FaceFeatureExtractor | None = None,
+        temporal_analyzer: TemporalAnalyzer | None = None,
     ) -> None:
         self._settings = settings
         self._lock = threading.Lock()
@@ -96,6 +112,9 @@ class SessionManager:
         self._default_vision_config = build_face_landmarker_config(settings)
 
         self._feature_extractor = feature_extractor or FaceFeatureExtractor()
+        self._temporal = temporal_analyzer or TemporalAnalyzer(
+            config=build_temporal_config(settings)
+        )
         self._latest_features: FaceFeatureSnapshot | None = None
 
         self._camera = camera or CameraCapture(
@@ -133,15 +152,22 @@ class SessionManager:
         """Return the FaceFeatureExtractor instance."""
         return self._feature_extractor
 
+    @property
+    def temporal_analyzer(self) -> TemporalAnalyzer:
+        """Return the session-scoped TemporalAnalyzer."""
+        return self._temporal
+
     def _handle_vision_result(self, output: FaceLandmarkerOutput) -> None:
-        """Extract normalized features whenever a new FaceLandmarkerOutput arrives."""
+        """Extract normalized features and ingest into the temporal window."""
         snapshot = self._feature_extractor.extract(output)
         with self._features_lock:
             self._latest_features = snapshot
+        self._temporal.ingest(snapshot)
 
-    def _clear_latest_features(self) -> None:
+    def _clear_session_analysis_state(self) -> None:
         with self._features_lock:
             self._latest_features = None
+        self._temporal.reset()
 
     def get_service_state(self) -> SessionState:
         """Return the current aggregate STOPPED / PAUSED / ACTIVE state."""
@@ -186,7 +212,7 @@ class SessionManager:
         """Stop vision inference (if running), stop camera capture, and release hardware."""
         with self._lock:
             self._vision.stop()
-            self._clear_latest_features()
+            self._clear_session_analysis_state()
             status = self._camera.stop()
             self._frame_sampler.reset()
             return status
@@ -261,14 +287,14 @@ class SessionManager:
 
             if self._vision.status().state != VisionState.RUNNING:
                 self._frame_sampler.reset()
-                self._clear_latest_features()
+                self._clear_session_analysis_state()
             return self._vision.start(config=config_override)
 
     def stop_vision(self) -> VisionStatus:
         """Stop Face Landmarker inference while keeping camera capture running (PAUSED)."""
         with self._lock:
             status = self._vision.stop()
-            self._clear_latest_features()
+            self._clear_session_analysis_state()
             return status
 
     def get_vision_status(self) -> VisionStatus:
@@ -289,6 +315,18 @@ class SessionManager:
         if raw is None:
             return None
         return self._feature_extractor.extract(raw)
+
+    def get_temporal_summary(
+        self,
+        *,
+        window_seconds: float | None = None,
+        max_events: int = 50,
+    ) -> TemporalSummary:
+        """Return a bounded temporal summary and transition events for the active session."""
+        return self._temporal.summarize(
+            window_seconds=window_seconds,
+            max_events=max_events,
+        )
 
     def shutdown(self) -> None:
         """Cleanly release vision and camera resources on application shutdown."""

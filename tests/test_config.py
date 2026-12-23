@@ -42,6 +42,10 @@ def test_settings_have_safe_defaults() -> None:
     assert settings.vision_num_faces == 1
     assert settings.vision_output_blendshapes is True
     assert settings.vision_output_transformation_matrix is True
+    assert settings.temporal_window_seconds == 30.0
+    assert settings.temporal_max_samples == 600
+    assert settings.temporal_max_events == 200
+    assert settings.temporal_max_sample_gap_seconds == 1.0
 
 
 def test_camera_device_string_digits_normalize_to_int() -> None:

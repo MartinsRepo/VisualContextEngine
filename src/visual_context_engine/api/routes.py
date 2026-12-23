@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from visual_context_engine.api.schemas import (
     CameraStartRequest,
     CameraStatusResponse,
+    FeaturesHistoryResponse,
     FeaturesLatestResponse,
     VisionLatestResponse,
     VisionStartRequest,
@@ -179,6 +180,30 @@ def get_latest_features(
     """Return the latest normalized facial feature snapshot (no raw images or landmarks)."""
     return FeaturesLatestResponse.from_snapshot(
         manager.get_latest_features(),
+        service_state=manager.get_service_state(),
+        vision_status=manager.get_vision_status(),
+    )
+
+
+@features_router.get("/history", response_model=FeaturesHistoryResponse)
+def get_features_history(
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+    window_seconds: Annotated[
+        float | None,
+        Query(gt=0, le=300, description="Bounded lookback window in seconds."),
+    ] = None,
+    max_events: Annotated[
+        int,
+        Query(ge=0, le=200, description="Maximum number of recent transition events to return."),
+    ] = 50,
+) -> FeaturesHistoryResponse:
+    """Return bounded time-window temporal summaries and transition events."""
+    summary = manager.get_temporal_summary(
+        window_seconds=window_seconds,
+        max_events=max_events,
+    )
+    return FeaturesHistoryResponse.from_summary(
+        summary,
         service_state=manager.get_service_state(),
         vision_status=manager.get_vision_status(),
     )
