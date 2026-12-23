@@ -1,7 +1,17 @@
-"""REST API layer (routes and structured JSON schemas)."""
+"""REST API layer (routes, structured JSON schemas, auth, and error model)."""
 
-from visual_context_engine.api.routes import features_router, router, vision_router
+from visual_context_engine.api.routes import (
+    ApiError,
+    features_router,
+    require_api_auth,
+    router,
+    v1_router,
+    vision_router,
+)
 from visual_context_engine.api.schemas import (
+    ActiveSessionResponse,
+    ApiErrorDetail,
+    ApiErrorResponse,
     CameraStartRequest,
     CameraStatusResponse,
     EyeFeaturesSchema,
@@ -16,6 +26,12 @@ from visual_context_engine.api.schemas import (
     LandmarkPointSchema,
     MouthFeaturesSchema,
     MouthMovementSummarySchema,
+    SessionAnalysisRequest,
+    SessionCreateRequest,
+    SessionDeleteResponse,
+    SessionFeaturesHistoryResponse,
+    SessionFeaturesLatestResponse,
+    SessionResponse,
     TemporalEventSchema,
     VisionLatestResponse,
     VisionStartRequest,
@@ -23,6 +39,10 @@ from visual_context_engine.api.schemas import (
 )
 
 __all__ = [
+    "ActiveSessionResponse",
+    "ApiError",
+    "ApiErrorDetail",
+    "ApiErrorResponse",
     "CameraStartRequest",
     "CameraStatusResponse",
     "EyeFeaturesSchema",
@@ -37,11 +57,19 @@ __all__ = [
     "LandmarkPointSchema",
     "MouthFeaturesSchema",
     "MouthMovementSummarySchema",
+    "SessionAnalysisRequest",
+    "SessionCreateRequest",
+    "SessionDeleteResponse",
+    "SessionFeaturesHistoryResponse",
+    "SessionFeaturesLatestResponse",
+    "SessionResponse",
     "TemporalEventSchema",
     "VisionLatestResponse",
     "VisionStartRequest",
     "VisionStatusResponse",
     "features_router",
+    "require_api_auth",
     "router",
+    "v1_router",
     "vision_router",
 ]

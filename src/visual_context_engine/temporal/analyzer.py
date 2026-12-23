@@ -159,6 +159,11 @@ class TemporalAnalyzer:
             self._events.clear()
             self._detector.reset()
 
+    def abort_pending_transitions(self) -> None:
+        """Abort in-progress event transitions without clearing session history (e.g. on pause)."""
+        with self._lock:
+            self._detector.reset()
+
     def ingest(self, snapshot: FaceFeatureSnapshot) -> list[TemporalEvent]:
         """Store a new snapshot, prune expired entries, and run event detection."""
         with self._lock:

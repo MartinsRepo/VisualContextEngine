@@ -1,36 +1,341 @@
-"""FastAPI route definitions for camera capture, vision inference, and extracted features."""
+"""FastAPI route definitions for versioned /v1 sessions, auth, and legacy control endpoints."""
 
 from __future__ import annotations
 
-from typing import Annotated
+import hmac
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from visual_context_engine.api.schemas import (
+    ActiveSessionResponse,
+    ApiErrorResponse,
     CameraStartRequest,
     CameraStatusResponse,
     FeaturesHistoryResponse,
     FeaturesLatestResponse,
+    SessionAnalysisRequest,
+    SessionCreateRequest,
+    SessionDeleteResponse,
+    SessionFeaturesHistoryResponse,
+    SessionFeaturesLatestResponse,
+    SessionResponse,
     VisionLatestResponse,
     VisionStartRequest,
     VisionStatusResponse,
 )
 from visual_context_engine.camera.capture import CameraOpenError
-from visual_context_engine.session.manager import SessionManager
+from visual_context_engine.config import Settings
+from visual_context_engine.session.manager import (
+    SessionAlreadyActiveError,
+    SessionManager,
+    SessionNotFoundError,
+)
 from visual_context_engine.vision.face_landmarker import (
     ModelInitializationError,
     VisionError,
 )
 
-router = APIRouter(prefix="/camera", tags=["camera"])
-vision_router = APIRouter(prefix="/vision", tags=["vision"])
-features_router = APIRouter(prefix="/features", tags=["features"])
+bearer_scheme = HTTPBearer(auto_error=False)
+api_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+class ApiError(Exception):
+    """Structured API error converted into ApiErrorResponse JSON."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | list[Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details
+        self.headers = headers
 
 
 def get_session_manager(request: Request) -> SessionManager:
     """Resolve the application's SessionManager instance."""
     return request.app.state.session_manager
+
+
+def require_api_auth(
+    request: Request,
+    bearer: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)] = None,
+    api_key: Annotated[str | None, Security(api_key_scheme)] = None,
+) -> None:
+    """Enforce optional Bearer or X-API-Key token authentication when configured."""
+    settings: Settings = request.app.state.settings
+    expected_token = settings.api_auth_token
+    if not expected_token:
+        return
+
+    provided_token: str | None = None
+    if bearer is not None and bearer.scheme.lower() == "bearer":
+        provided_token = bearer.credentials
+    elif api_key:
+        provided_token = api_key
+
+    if not provided_token or not hmac.compare_digest(provided_token, expected_token):
+        raise ApiError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="unauthorized",
+            message="Missing or invalid API authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+_AUTH_DEP = [Depends(require_api_auth)]
+
+router = APIRouter(prefix="/camera", tags=["camera"], dependencies=_AUTH_DEP)
+vision_router = APIRouter(prefix="/vision", tags=["vision"], dependencies=_AUTH_DEP)
+features_router = APIRouter(prefix="/features", tags=["features"], dependencies=_AUTH_DEP)
+v1_router = APIRouter(prefix="/v1", tags=["v1-sessions"], dependencies=_AUTH_DEP)
+
+
+# ----------------------------------------------------------------------
+# Versioned /v1 Session & Feature Contract (M6)
+# ----------------------------------------------------------------------
+
+
+@v1_router.get(
+    "/sessions",
+    response_model=ActiveSessionResponse,
+    responses={status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse}},
+)
+def get_active_session(
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> ActiveSessionResponse:
+    """Return the currently active session, or null when the service is stopped."""
+    info = manager.get_active_session()
+    return ActiveSessionResponse(
+        active_session=SessionResponse.from_session_info(info) if info is not None else None
+    )
+
+
+@v1_router.post(
+    "/sessions",
+    response_model=SessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_409_CONFLICT: {"model": ApiErrorResponse},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ApiErrorResponse},
+    },
+)
+def create_session(
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+    payload: Annotated[SessionCreateRequest | None, Body()] = None,
+) -> SessionResponse:
+    """Open the configured camera and create a new isolated session."""
+    req = payload or SessionCreateRequest()
+    try:
+        info = manager.create_session(
+            device=req.device,
+            width=req.width,
+            height=req.height,
+            fps=req.fps,
+            start_analysis=req.start_analysis,
+            model_path=req.model_path,
+            num_faces=req.num_faces,
+            output_face_blendshapes=req.output_face_blendshapes,
+            output_facial_transformation_matrixes=req.output_facial_transformation_matrixes,
+        )
+    except SessionAlreadyActiveError as exc:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="session_already_active",
+            message=str(exc),
+        ) from exc
+    except CameraOpenError as exc:
+        raise ApiError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="camera_open_failed",
+            message=str(exc),
+        ) from exc
+    except ModelInitializationError as exc:
+        raise ApiError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="model_initialization_failed",
+            message=str(exc),
+        ) from exc
+
+    return SessionResponse.from_session_info(info)
+
+
+@v1_router.get(
+    "/sessions/{session_id}",
+    response_model=SessionResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_404_NOT_FOUND: {"model": ApiErrorResponse},
+    },
+)
+def get_session(
+    session_id: str,
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> SessionResponse:
+    """Return session, camera, and analysis state for an active session."""
+    try:
+        info = manager.get_session(session_id)
+    except SessionNotFoundError as exc:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="session_not_found",
+            message=str(exc),
+        ) from exc
+    return SessionResponse.from_session_info(info)
+
+
+@v1_router.post(
+    "/sessions/{session_id}/analysis",
+    response_model=SessionResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_404_NOT_FOUND: {"model": ApiErrorResponse},
+        status.HTTP_409_CONFLICT: {"model": ApiErrorResponse},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ApiErrorResponse},
+    },
+)
+def set_session_analysis(
+    session_id: str,
+    payload: SessionAnalysisRequest,
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> SessionResponse:
+    """Enable (resume) or pause MediaPipe inference within the same session."""
+    try:
+        info = manager.set_session_analysis(
+            session_id,
+            enabled=payload.enabled,
+            model_path=payload.model_path,
+            num_faces=payload.num_faces,
+            min_face_detection_confidence=payload.min_face_detection_confidence,
+            min_face_presence_confidence=payload.min_face_presence_confidence,
+            min_tracking_confidence=payload.min_tracking_confidence,
+            output_face_blendshapes=payload.output_face_blendshapes,
+            output_facial_transformation_matrixes=payload.output_facial_transformation_matrixes,
+        )
+    except SessionNotFoundError as exc:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="session_not_found",
+            message=str(exc),
+        ) from exc
+    except ModelInitializationError as exc:
+        raise ApiError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="model_initialization_failed",
+            message=str(exc),
+        ) from exc
+    except VisionError as exc:
+        raise ApiError(
+            status_code=status.HTTP_409_CONFLICT,
+            code="camera_not_running",
+            message=str(exc),
+        ) from exc
+
+    return SessionResponse.from_session_info(info)
+
+
+@v1_router.get(
+    "/sessions/{session_id}/features/latest",
+    response_model=SessionFeaturesLatestResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_404_NOT_FOUND: {"model": ApiErrorResponse},
+    },
+)
+def get_session_latest_features(
+    session_id: str,
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> SessionFeaturesLatestResponse:
+    """Return latest normalized features with explicit freshness/staleness semantics."""
+    try:
+        info, snapshot, freshness = manager.get_session_latest_features(session_id)
+    except SessionNotFoundError as exc:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="session_not_found",
+            message=str(exc),
+        ) from exc
+    return SessionFeaturesLatestResponse.from_session_snapshot(info, snapshot, freshness)
+
+
+@v1_router.get(
+    "/sessions/{session_id}/features/history",
+    response_model=SessionFeaturesHistoryResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_404_NOT_FOUND: {"model": ApiErrorResponse},
+    },
+)
+def get_session_features_history(
+    session_id: str,
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+    window_seconds: Annotated[
+        float | None,
+        Query(gt=0, le=300, description="Bounded lookback window in seconds."),
+    ] = None,
+    max_events: Annotated[
+        int,
+        Query(ge=0, le=200, description="Maximum number of recent transition events to return."),
+    ] = 50,
+) -> SessionFeaturesHistoryResponse:
+    """Return bounded time-window feature aggregates and transition events for a session."""
+    try:
+        info, summary, freshness = manager.get_session_features_history(
+            session_id,
+            window_seconds=window_seconds,
+            max_events=max_events,
+        )
+    except SessionNotFoundError as exc:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="session_not_found",
+            message=str(exc),
+        ) from exc
+    return SessionFeaturesHistoryResponse.from_session_summary(info, summary, freshness)
+
+
+@v1_router.delete(
+    "/sessions/{session_id}",
+    response_model=SessionDeleteResponse,
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ApiErrorResponse},
+        status.HTTP_404_NOT_FOUND: {"model": ApiErrorResponse},
+    },
+)
+def delete_session(
+    session_id: str,
+    manager: Annotated[SessionManager, Depends(get_session_manager)],
+) -> SessionDeleteResponse:
+    """Stop inference and camera capture, clear session temporal state, and invalidate session."""
+    try:
+        info = manager.delete_session(session_id)
+    except SessionNotFoundError as exc:
+        raise ApiError(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="session_not_found",
+            message=str(exc),
+        ) from exc
+    return SessionDeleteResponse(
+        session_id=info.session_id,
+        state=info.state,
+        closed=True,
+    )
+
+
+# ----------------------------------------------------------------------
+# Direct Camera / Vision / Feature Endpoints (M2–M5 compatibility)
+# ----------------------------------------------------------------------
 
 
 @router.post(

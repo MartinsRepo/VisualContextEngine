@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -11,7 +11,12 @@ from visual_context_engine.features.face_features import (
     FEATURE_SCHEMA_VERSION,
     FaceFeatureSnapshot,
 )
-from visual_context_engine.session.manager import SessionState
+from visual_context_engine.session.manager import (
+    DataFreshnessStatus,
+    FreshnessEvaluation,
+    SessionInfo,
+    SessionState,
+)
 from visual_context_engine.temporal.analyzer import TemporalSummary
 from visual_context_engine.temporal.event_detector import TemporalEventType
 from visual_context_engine.vision.face_landmarker import (
@@ -561,4 +566,225 @@ class FeaturesHistoryResponse(BaseModel):
                 for ev in summary.recent_events
             ],
             error=vision_status.error,
+        )
+
+
+# ----------------------------------------------------------------------
+# Versioned /v1 Session, Freshness & API Error Schemas (M6)
+# ----------------------------------------------------------------------
+
+
+class ApiErrorDetail(BaseModel):
+    """Machine-readable error code and human-readable message."""
+
+    code: str
+    message: str
+    details: dict[str, Any] | list[Any] | None = None
+
+
+class ApiErrorResponse(BaseModel):
+    """Consistent JSON error envelope for /v1 API errors."""
+
+    error: ApiErrorDetail
+
+
+class SessionCreateRequest(BaseModel):
+    """Request body for POST /v1/sessions."""
+
+    device: int | str | None = Field(
+        default=None,
+        description="Optional camera index (e.g. 0) or V4L2 device path (e.g. /dev/video0).",
+    )
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    fps: float | None = Field(default=None, gt=0)
+    start_analysis: bool = Field(
+        default=False,
+        description="If true, immediately start MediaPipe analysis (ACTIVE); otherwise PAUSED.",
+    )
+    model_path: str | None = Field(default=None, min_length=1)
+    num_faces: int | None = Field(default=None, ge=1, le=5)
+    output_face_blendshapes: bool | None = None
+    output_facial_transformation_matrixes: bool | None = None
+
+    @field_validator("device", mode="before")
+    @classmethod
+    def _normalize_device(cls, value: int | str | None) -> int | str | None:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError("Camera device path must not be empty")
+            if stripped.isdigit():
+                return int(stripped)
+            return stripped
+        return value
+
+
+class SessionAnalysisRequest(BaseModel):
+    """Request body for POST /v1/sessions/{session_id}/analysis."""
+
+    enabled: bool = Field(description="True to enable/resume inference, False to pause inference.")
+    model_path: str | None = Field(default=None, min_length=1)
+    num_faces: int | None = Field(default=None, ge=1, le=5)
+    min_face_detection_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_face_presence_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_tracking_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    output_face_blendshapes: bool | None = None
+    output_facial_transformation_matrixes: bool | None = None
+
+
+class SessionResponse(BaseModel):
+    """Versioned session state including camera and analysis telemetry (no raw images)."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    session_id: str
+    state: SessionState
+    created_at: str
+    camera: CameraStatusResponse
+    vision: VisionStatusResponse
+
+    @classmethod
+    def from_session_info(cls, info: SessionInfo) -> SessionResponse:
+        return cls(
+            schema_version=FEATURE_SCHEMA_VERSION,
+            session_id=info.session_id,
+            state=info.state,
+            created_at=info.created_at.isoformat(),
+            camera=CameraStatusResponse.from_camera_status(info.camera),
+            vision=VisionStatusResponse.from_vision_status(
+                info.vision,
+                service_state=info.state,
+            ),
+        )
+
+
+class ActiveSessionResponse(BaseModel):
+    """Response for GET /v1/sessions indicating the active session, if any."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    active_session: SessionResponse | None = None
+
+
+class SessionDeleteResponse(BaseModel):
+    """Confirmation payload for DELETE /v1/sessions/{session_id}."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    session_id: str
+    state: SessionState
+    closed: bool = True
+
+
+class SessionFeaturesLatestResponse(BaseModel):
+    """Versioned latest feature snapshot with session isolation and freshness semantics."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    session_id: str
+    analysis_state: SessionState
+    freshness_status: DataFreshnessStatus
+    is_fresh: bool
+    sample_age_seconds: float | None = None
+    stale_threshold_seconds: float
+    frame_sequence: int | None = None
+    captured_at: str | None = None
+    face_present: bool | None = None
+    face_count: int = 0
+    head_pose: HeadPoseSchema | None = None
+    eyes: EyeFeaturesSchema | None = None
+    mouth: MouthFeaturesSchema | None = None
+    selected_blendshapes: dict[str, float] = Field(default_factory=dict)
+    quality: FeatureQualitySchema | None = None
+    error: str | None = None
+
+    @classmethod
+    def from_session_snapshot(
+        cls,
+        info: SessionInfo,
+        snapshot: FaceFeatureSnapshot | None,
+        freshness: FreshnessEvaluation,
+    ) -> SessionFeaturesLatestResponse:
+        base = FeaturesLatestResponse.from_snapshot(
+            snapshot,
+            service_state=info.state,
+            vision_status=info.vision,
+        )
+        return cls(
+            schema_version=base.schema_version,
+            session_id=info.session_id,
+            analysis_state=info.state,
+            freshness_status=freshness.status,
+            is_fresh=freshness.is_fresh,
+            sample_age_seconds=freshness.sample_age_seconds,
+            stale_threshold_seconds=freshness.stale_threshold_seconds,
+            frame_sequence=base.frame_sequence,
+            captured_at=base.captured_at,
+            face_present=base.face_present,
+            face_count=base.face_count,
+            head_pose=base.head_pose,
+            eyes=base.eyes,
+            mouth=base.mouth,
+            selected_blendshapes=base.selected_blendshapes,
+            quality=base.quality,
+            error=freshness.error or base.error,
+        )
+
+
+class SessionFeaturesHistoryResponse(BaseModel):
+    """Versioned bounded time-window history & transition events tied to a session_id."""
+
+    schema_version: str = FEATURE_SCHEMA_VERSION
+    session_id: str
+    analysis_state: SessionState
+    freshness_status: DataFreshnessStatus
+    is_fresh: bool
+    sample_age_seconds: float | None = None
+    stale_threshold_seconds: float
+    window_seconds: float
+    observed_span_seconds: float
+    sample_count: int
+    face_present_samples: int
+    missing_face_samples: int
+    face_present_ratio: float
+    timestamp_gap_count: int
+    oldest_captured_at: str | None = None
+    latest_captured_at: str | None = None
+    head_motion: HeadMotionSummarySchema
+    eye_summary: EyeTemporalSummarySchema
+    mouth_movement: MouthMovementSummarySchema
+    recent_events: list[TemporalEventSchema] = Field(default_factory=list)
+    error: str | None = None
+
+    @classmethod
+    def from_session_summary(
+        cls,
+        info: SessionInfo,
+        summary: TemporalSummary,
+        freshness: FreshnessEvaluation,
+    ) -> SessionFeaturesHistoryResponse:
+        base = FeaturesHistoryResponse.from_summary(
+            summary,
+            service_state=info.state,
+            vision_status=info.vision,
+        )
+        return cls(
+            schema_version=base.schema_version,
+            session_id=info.session_id,
+            analysis_state=info.state,
+            freshness_status=freshness.status,
+            is_fresh=freshness.is_fresh,
+            sample_age_seconds=freshness.sample_age_seconds,
+            stale_threshold_seconds=freshness.stale_threshold_seconds,
+            window_seconds=base.window_seconds,
+            observed_span_seconds=base.observed_span_seconds,
+            sample_count=base.sample_count,
+            face_present_samples=base.face_present_samples,
+            missing_face_samples=base.missing_face_samples,
+            face_present_ratio=base.face_present_ratio,
+            timestamp_gap_count=base.timestamp_gap_count,
+            oldest_captured_at=base.oldest_captured_at,
+            latest_captured_at=base.latest_captured_at,
+            head_motion=base.head_motion,
+            eye_summary=base.eye_summary,
+            mouth_movement=base.mouth_movement,
+            recent_events=base.recent_events,
+            error=freshness.error or base.error,
         )

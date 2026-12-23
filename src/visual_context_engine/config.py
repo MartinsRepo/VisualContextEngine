@@ -2,8 +2,10 @@
 
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class Settings(BaseSettings):
@@ -52,6 +54,12 @@ class Settings(BaseSettings):
     temporal_max_events: int = Field(default=200, gt=0)
     temporal_max_sample_gap_seconds: float = Field(default=1.0, gt=0)
 
+    # REST API networking, freshness, and authentication (M6)
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_auth_token: str | None = None
+    api_stale_sample_seconds: float = Field(default=2.0, gt=0)
+
     @field_validator("camera_device", mode="before")
     @classmethod
     def _normalize_camera_device(cls, value: int | str) -> int | str:
@@ -71,6 +79,26 @@ class Settings(BaseSettings):
             return None
         stripped = value.strip().lower()
         return stripped or None
+
+    @field_validator("api_auth_token", mode="before")
+    @classmethod
+    def _normalize_auth_token(cls, value: str | None) -> str | None:
+        """Normalize empty auth token env values to None."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def _enforce_auth_for_non_loopback_host(self) -> "Settings":
+        """Require API token authentication whenever binding beyond loopback."""
+        normalized_host = self.api_host.strip().lower()
+        if normalized_host not in LOOPBACK_HOSTS and not self.api_auth_token:
+            raise ValueError(
+                f"VCE_API_AUTH_TOKEN must be set when VCE_API_HOST='{self.api_host}' "
+                "is reachable beyond loopback."
+            )
+        return self
 
 
 @lru_cache

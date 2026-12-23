@@ -49,11 +49,11 @@ The roadmap is milestone-based. A milestone is complete only when its acceptance
 - **Exit:** tests prove event detection is not counting every frame above a threshold.
 
 ## M6 — REST API
-- [ ] Implement versioned session and feature endpoints.
-- [ ] Add schema validation and API error model.
-- [ ] Add freshness/staleness semantics.
-- [ ] Add local token authentication and safe network defaults.
-- [ ] Add API integration tests with mocked camera/landmarker.
+- [x] Implement versioned session and feature endpoints.
+- [x] Add schema validation and API error model.
+- [x] Add freshness/staleness semantics.
+- [x] Add local token authentication and safe network defaults.
+- [x] Add API integration tests with mocked camera/landmarker.
 - **Exit:** API contract and OpenAPI docs match tested behavior.
 
 ## M7 — Dify integration
