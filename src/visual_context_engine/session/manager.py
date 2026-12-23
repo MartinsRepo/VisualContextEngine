@@ -1,0 +1,256 @@
+"""Session manager coordinating camera capture, frame sampling, and vision inference."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from enum import StrEnum
+
+from visual_context_engine.camera.capture import (
+    CameraBackend,
+    CameraCapture,
+    CameraConfig,
+    CameraState,
+    CameraStatus,
+)
+from visual_context_engine.camera.frame_sampler import FrameSampler
+from visual_context_engine.config import Settings
+from visual_context_engine.vision.face_landmarker import (
+    FaceLandmarkerBackend,
+    FaceLandmarkerConfig,
+    FaceLandmarkerOutput,
+    FaceLandmarkerWorker,
+    VisionError,
+    VisionState,
+    VisionStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class SessionState(StrEnum):
+    """High-level service lifecycle states matching the system architecture."""
+
+    STOPPED = "stopped"
+    PAUSED = "paused"
+    ACTIVE = "active"
+
+
+def build_camera_config(settings: Settings) -> CameraConfig:
+    """Build a CameraConfig from application settings."""
+    return CameraConfig(
+        device=settings.camera_device,
+        width=settings.camera_width,
+        height=settings.camera_height,
+        fps=settings.camera_fps,
+        use_v4l2=settings.camera_use_v4l2,
+        max_consecutive_failures=settings.camera_max_consecutive_failures,
+        read_failure_backoff_seconds=settings.camera_read_failure_backoff_seconds,
+        stop_timeout_seconds=settings.camera_stop_timeout_seconds,
+    )
+
+
+def build_face_landmarker_config(settings: Settings) -> FaceLandmarkerConfig:
+    """Build a FaceLandmarkerConfig from application settings."""
+    return FaceLandmarkerConfig(
+        model_path=settings.vision_model_path,
+        model_sha256=settings.vision_model_sha256,
+        num_faces=settings.vision_num_faces,
+        min_face_detection_confidence=settings.vision_min_face_detection_confidence,
+        min_face_presence_confidence=settings.vision_min_face_presence_confidence,
+        min_tracking_confidence=settings.vision_min_tracking_confidence,
+        output_face_blendshapes=settings.vision_output_blendshapes,
+        output_facial_transformation_matrixes=settings.vision_output_transformation_matrix,
+        max_consecutive_failures=settings.vision_max_consecutive_failures,
+        poll_interval_seconds=settings.vision_poll_interval_seconds,
+        stop_timeout_seconds=settings.vision_stop_timeout_seconds,
+    )
+
+
+class SessionManager:
+    """Coordinates camera capture, frame sampling, and Face Landmarker inference.
+
+    Maintains explicit STOPPED / PAUSED / ACTIVE lifecycle boundaries:
+    - STOPPED: camera closed, inference disabled.
+    - PAUSED: camera running, inference disabled.
+    - ACTIVE: camera running, Face Landmarker inference enabled.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        camera: CameraCapture | None = None,
+        backend: CameraBackend | None = None,
+        vision_worker: FaceLandmarkerWorker | None = None,
+        vision_backend: FaceLandmarkerBackend | None = None,
+    ) -> None:
+        self._settings = settings
+        self._lock = threading.Lock()
+        self._default_camera_config = build_camera_config(settings)
+        self._default_vision_config = build_face_landmarker_config(settings)
+
+        self._camera = camera or CameraCapture(
+            config=self._default_camera_config,
+            backend=backend,
+        )
+        self._frame_sampler = FrameSampler(
+            source=self._camera,
+            target_fps=settings.frame_sampler_target_fps,
+        )
+        self._vision = vision_worker or FaceLandmarkerWorker(
+            frame_sampler=self._frame_sampler,
+            config=self._default_vision_config,
+            backend=vision_backend,
+        )
+
+    @property
+    def camera(self) -> CameraCapture:
+        """Return the underlying CameraCapture controller."""
+        return self._camera
+
+    @property
+    def frame_sampler(self) -> FrameSampler:
+        """Return the non-blocking FrameSampler."""
+        return self._frame_sampler
+
+    @property
+    def vision(self) -> FaceLandmarkerWorker:
+        """Return the FaceLandmarkerWorker controller."""
+        return self._vision
+
+    def get_service_state(self) -> SessionState:
+        """Return the current aggregate STOPPED / PAUSED / ACTIVE state."""
+        cam_status = self._camera.status()
+        if cam_status.state != CameraState.RUNNING:
+            return SessionState.STOPPED
+        vis_status = self._vision.status()
+        if vis_status.state == VisionState.RUNNING:
+            return SessionState.ACTIVE
+        return SessionState.PAUSED
+
+    def start_camera(
+        self,
+        *,
+        device: int | str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        fps: float | None = None,
+    ) -> CameraStatus:
+        """Start camera capture with default or overridden camera parameters."""
+        with self._lock:
+            base = self._default_camera_config
+            config_override: CameraConfig | None = None
+            if any(value is not None for value in (device, width, height, fps)):
+                config_override = CameraConfig(
+                    device=base.device if device is None else device,
+                    width=base.width if width is None else width,
+                    height=base.height if height is None else height,
+                    fps=base.fps if fps is None else fps,
+                    use_v4l2=base.use_v4l2,
+                    max_consecutive_failures=base.max_consecutive_failures,
+                    read_failure_backoff_seconds=base.read_failure_backoff_seconds,
+                    stop_timeout_seconds=base.stop_timeout_seconds,
+                )
+
+            was_running = self._camera.status().state == CameraState.RUNNING
+            if not was_running:
+                self._frame_sampler.reset()
+            return self._camera.start(config=config_override)
+
+    def stop_camera(self) -> CameraStatus:
+        """Stop vision inference (if running), stop camera capture, and release hardware."""
+        with self._lock:
+            self._vision.stop()
+            status = self._camera.stop()
+            self._frame_sampler.reset()
+            return status
+
+    def get_camera_status(self) -> CameraStatus:
+        """Return the current structured camera telemetry snapshot."""
+        return self._camera.status()
+
+    def start_vision(
+        self,
+        *,
+        model_path: str | None = None,
+        num_faces: int | None = None,
+        min_face_detection_confidence: float | None = None,
+        min_face_presence_confidence: float | None = None,
+        min_tracking_confidence: float | None = None,
+        output_face_blendshapes: bool | None = None,
+        output_facial_transformation_matrixes: bool | None = None,
+    ) -> VisionStatus:
+        """Start Face Landmarker inference on the active camera stream."""
+        with self._lock:
+            if self._camera.status().state != CameraState.RUNNING:
+                raise VisionError(
+                    "Camera must be running before starting Face Landmarker inference."
+                )
+
+            base = self._default_vision_config
+            config_override: FaceLandmarkerConfig | None = None
+            overrides = (
+                model_path,
+                num_faces,
+                min_face_detection_confidence,
+                min_face_presence_confidence,
+                min_tracking_confidence,
+                output_face_blendshapes,
+                output_facial_transformation_matrixes,
+            )
+            if any(value is not None for value in overrides):
+                config_override = FaceLandmarkerConfig(
+                    model_path=base.model_path if model_path is None else model_path,
+                    model_sha256=base.model_sha256,
+                    num_faces=base.num_faces if num_faces is None else num_faces,
+                    min_face_detection_confidence=(
+                        base.min_face_detection_confidence
+                        if min_face_detection_confidence is None
+                        else min_face_detection_confidence
+                    ),
+                    min_face_presence_confidence=(
+                        base.min_face_presence_confidence
+                        if min_face_presence_confidence is None
+                        else min_face_presence_confidence
+                    ),
+                    min_tracking_confidence=(
+                        base.min_tracking_confidence
+                        if min_tracking_confidence is None
+                        else min_tracking_confidence
+                    ),
+                    output_face_blendshapes=(
+                        base.output_face_blendshapes
+                        if output_face_blendshapes is None
+                        else output_face_blendshapes
+                    ),
+                    output_facial_transformation_matrixes=(
+                        base.output_facial_transformation_matrixes
+                        if output_facial_transformation_matrixes is None
+                        else output_facial_transformation_matrixes
+                    ),
+                    max_consecutive_failures=base.max_consecutive_failures,
+                    poll_interval_seconds=base.poll_interval_seconds,
+                    stop_timeout_seconds=base.stop_timeout_seconds,
+                )
+
+            if self._vision.status().state != VisionState.RUNNING:
+                self._frame_sampler.reset()
+            return self._vision.start(config=config_override)
+
+    def stop_vision(self) -> VisionStatus:
+        """Stop Face Landmarker inference while keeping camera capture running (PAUSED)."""
+        with self._lock:
+            return self._vision.stop()
+
+    def get_vision_status(self) -> VisionStatus:
+        """Return the current structured vision inference telemetry."""
+        return self._vision.status()
+
+    def get_latest_vision_result(self) -> FaceLandmarkerOutput | None:
+        """Return the latest structured Face Landmarker output, if available."""
+        return self._vision.get_latest_result()
+
+    def shutdown(self) -> None:
+        """Cleanly release vision and camera resources on application shutdown."""
+        logger.info("Shutting down SessionManager and releasing vision and camera resources")
+        self.stop_camera()

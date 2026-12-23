@@ -17,19 +17,19 @@ The roadmap is milestone-based. A milestone is complete only when its acceptance
 - **Exit:** clean environment setup and passing CI without camera hardware.
 
 ## M2 — Camera service
-- [ ] Implement camera abstraction and OpenCV backend.
-- [ ] Implement capture worker with bounded latest-frame buffer.
-- [ ] Implement frame sampling and monotonic timestamps.
-- [ ] Implement deterministic stop/release and camera error handling.
-- [ ] Add fake camera tests.
+- [x] Implement camera abstraction and OpenCV backend.
+- [x] Implement capture worker with bounded latest-frame buffer.
+- [x] Implement frame sampling and monotonic timestamps.
+- [x] Implement deterministic stop/release and camera error handling.
+- [x] Add fake camera tests.
 - **Exit:** reliable start/pause/stop lifecycle with no worker or handle leaks.
 
 ## M3 — Face Landmarker
-- [ ] Integrate MediaPipe Tasks Face Landmarker.
-- [ ] Add model asset acquisition/documentation and checksum/version policy.
-- [ ] Support landmarks, blendshapes, and facial transformation matrix when enabled.
-- [ ] Handle no-face, inference failure, and model initialization errors.
-- [ ] Add fixture/mocked tests and a manual webcam smoke test.
+- [x] Integrate MediaPipe Tasks Face Landmarker.
+- [x] Add model asset acquisition/documentation and checksum/version policy.
+- [x] Support landmarks, blendshapes, and facial transformation matrix when enabled.
+- [x] Handle no-face, inference failure, and model initialization errors.
+- [x] Add fixture/mocked tests and a manual webcam smoke test.
 - **Exit:** stable inference at configured sampling rate on target hardware.
 
 ## M4 — Feature extraction
